@@ -1,0 +1,9 @@
+{
+  "Author": "RancourousIvory",
+  "Name": "Chocobo Mammet",
+  "Punchline": "Every chocobo racing achievement, tracked: races, wins, pedigree, rating and the next breeding step.",
+  "Description": "A Gold Saucer chocobo racing companion for Final Fantasy XIV. It tracks all twelve chocobo racing achievements with live race and win counts, works out your racing chocobo's rating and how close it is to Training Day and the Chocobo Challenge, reads the registrations and covering permissions in your bags, and tells you the next step toward a pedigree 9 chocobo.",
+  "ApplicableVersion": "any",
+  "RepoUrl": "https://github.com/RancourousIvory/ChocoboMammet",
+  "Tags": ["chocobo", "racing", "breeding", "gold saucer", "achievements"]
+}
