@@ -1,0 +1,31 @@
+[
+  {
+    "Author": "RancourousIvory",
+    "Name": "Chocobo Mammet",
+    "InternalName": "ChocoboMammet",
+    "AssemblyVersion": "0.1.0.0",
+    "Description": "A Gold Saucer chocobo racing companion for Final Fantasy XIV. It tracks all twelve chocobo racing achievements with your race and win counts, reads your racing chocobo and works out its rating and how close it is to Training Day and the Chocobo Challenge, reads the registrations and covering permissions in your bags, and tells you the next step toward a pedigree 9 chocobo.",
+    "ApplicableVersion": "any",
+    "RepoUrl": "https://github.com/RancourousIvory/ChocoboMammet",
+    "Tags": [
+      "chocobo",
+      "racing",
+      "breeding",
+      "gold saucer",
+      "achievements"
+    ],
+    "DalamudApiLevel": 15,
+    "LoadRequiredState": 0,
+    "LoadSync": false,
+    "CanUnloadAsync": false,
+    "LoadPriority": 0,
+    "Punchline": "Every chocobo racing achievement, tracked: races, wins, pedigree, rating and the next breeding step.",
+    "AcceptsFeedback": false,
+    "DownloadLinkInstall": "https://github.com/RancourousIvory/ChocoboMammet/releases/download/v0.1.0.0/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/RancourousIvory/ChocoboMammet/releases/download/v0.1.0.0/latest.zip",
+    "DownloadLinkTesting": "https://github.com/RancourousIvory/ChocoboMammet/releases/download/v0.1.0.0/latest.zip",
+    "IsHide": false,
+    "IsTestingExclusive": false,
+    "LastUpdate": 1797628124
+  }
+]
