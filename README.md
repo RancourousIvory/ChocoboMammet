@@ -39,6 +39,10 @@ The racing chocobo itself (pedigree, stars, rank) isn't in any known memory stru
 - Challenge ratings 41, 61, 81 … 221, then 231, 241, 251, 261, 271.
 - Rating = ⌊(10 × pedigree + 2 × stars − 5) ÷ 25 × (10 + rank)⌋. Training Day (285) needs pedigree 9 with 17+ stars; challenge race 15 (271) needs P9 with 14+ or P8 with 19+.
 
+## Language support
+
+English game clients only, for now. Want another language? [Open an issue](https://github.com/RancourousIvory/ChocoboMammet/issues/new) and say which one you play in.
+
 ## Install
 
 Chocobo Mammet isn't in the official Dalamud plugin list. Add its custom repository instead:
