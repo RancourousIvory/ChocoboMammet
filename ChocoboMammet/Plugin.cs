@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
+using Dalamud.Game;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.Command;
 using Dalamud.Game.Gui.Dtr;
@@ -12,7 +13,6 @@ using Dalamud.IoC;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
-using FFXIVClientStructs.FFXIV.Component.GUI;
 
 namespace ChocoboMammet;
 
@@ -33,7 +33,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private const string Command = "/chocorace";
     private const string ResultAddon = "RaceChocoboResult";
-    private const string ParameterAddon = "RaceChocoboParameter";
 
     private static readonly TimeSpan FallbackInterval = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan Debounce = TimeSpan.FromMilliseconds(500);
@@ -44,14 +43,19 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>Don't ask for counts on window open more often than this.</summary>
     private static readonly TimeSpan CountsStale = TimeSpan.FromMinutes(10);
 
+    /// <summary>Between two requests to the server.</summary>
+    private static readonly TimeSpan AskGap = TimeSpan.FromSeconds(1.5);
+
+    /// <summary>The Refresh button rests this long after a press.</summary>
+    private static readonly TimeSpan RefreshCooldown = TimeSpan.FromSeconds(10);
+
+    private static readonly TimeSpan SaveDelay = TimeSpan.FromSeconds(1);
+
     public Configuration Config { get; }
     public ChocoData Data { get; }
     public GameState State { get; }
     public List<Step> Steps { get; private set; } = new();
 
-    /// <summary>AtkValues of the last RaceChocoboParameter window, for working out where the chocobo's stats live.</summary>
-    public List<string> ParameterProbe { get; } = new();
-    public DateTime? ParameterProbeUtc { get; private set; }
     public string LastProgress { get; private set; } = "none yet";
 
     private readonly WindowSystem windows = new("ChocoboMammet");
@@ -62,6 +66,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private DateTime lastRead = DateTime.MinValue;
     private DateTime? askAt;
     private DateTime lastAsk = DateTime.MinValue;
+    private DateTime lastRefresh = DateTime.MinValue;
+    private readonly Queue<uint> askQueue = new();
+    private static DateTime? dirtySince;
     private bool readFailed;
     private bool wasOpen;
 
@@ -93,36 +100,68 @@ public sealed unsafe class Plugin : IDalamudPlugin
         dtrEntry.OnClick = _ => mainWindow.Toggle();
 
         PluginInterface.UiBuilder.Draw += windows.Draw;
-        PluginInterface.UiBuilder.OpenMainUi += mainWindow.Toggle;
-        PluginInterface.UiBuilder.OpenConfigUi += mainWindow.Toggle;
+        PluginInterface.UiBuilder.OpenMainUi += OpenWindow;
+        PluginInterface.UiBuilder.OpenConfigUi += OpenWindow;
         Framework.Update += OnUpdate;
         ClientState.Login += Request;
+        ClientState.Logout += OnLogout;
         UnlockState.Unlock += OnUnlock;
         GameInventory.InventoryChanged += OnInventoryChanged;
         Condition.ConditionChange += OnConditionChange;
         AddonLifecycle.RegisterListener(AddonEvent.PostSetup, ResultAddon, OnResult);
-        AddonLifecycle.RegisterListener(AddonEvent.PostSetup, ParameterAddon, OnParameter);
-        AddonLifecycle.RegisterListener(AddonEvent.PostRefresh, ParameterAddon, OnParameter);
     }
 
     public void Dispose()
     {
         AddonLifecycle.UnregisterListener(OnResult);
-        AddonLifecycle.UnregisterListener(OnParameter);
         Condition.ConditionChange -= OnConditionChange;
         GameInventory.InventoryChanged -= OnInventoryChanged;
         UnlockState.Unlock -= OnUnlock;
         ClientState.Login -= Request;
+        ClientState.Logout -= OnLogout;
         Framework.Update -= OnUpdate;
         PluginInterface.UiBuilder.Draw -= windows.Draw;
-        PluginInterface.UiBuilder.OpenMainUi -= mainWindow.Toggle;
-        PluginInterface.UiBuilder.OpenConfigUi -= mainWindow.Toggle;
+        PluginInterface.UiBuilder.OpenMainUi -= OpenWindow;
+        PluginInterface.UiBuilder.OpenConfigUi -= OpenWindow;
         CommandManager.RemoveHandler(Command);
         progressHook?.Dispose();
         dtrEntry.Remove();
         windows.RemoveAllWindows();
+        dirtySince = null;
         Config.Save();
     }
+
+    private void OpenWindow() => mainWindow.IsOpen = true;
+
+    /// <summary>Set when the game isn't in English: names are matched in English, so the tabs would be wrong.</summary>
+    public static bool WrongLanguage => ClientState.ClientLanguage != ClientLanguage.English;
+
+    /// <summary>Save the settings soon. Grouped, so dragging a slider doesn't write the file every frame.</summary>
+    public static void MarkDirty() => dirtySince ??= DateTime.UtcNow;
+
+    private void SaveIfDirty(bool now = false)
+    {
+        if (dirtySince is not { } since || !now && DateTime.UtcNow - since < SaveDelay)
+            return;
+        dirtySince = null;
+        Config.Save();
+    }
+
+    /// <summary>Drop everything about the character, so none of it shows or is saved under the next one.</summary>
+    private void Forget()
+    {
+        SaveIfDirty(now: true);
+        State.Invalidate();
+        Steps = new();
+        askAt = null;
+        askQueue.Clear();
+        lastRefresh = DateTime.MinValue;
+        wasOpen = false;
+        LastProgress = "none yet";
+        dtrEntry.Shown = false;
+    }
+
+    private void OnLogout(int type, int code) => Forget();
 
     /// <summary>This character's remembered state (created on first sight).</summary>
     public CharacterData Character => CharacterFor(State.ContentId);
@@ -152,44 +191,24 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Request();
     }
 
-    private void OnParameter(AddonEvent type, AddonArgs args)
-    {
-        var unit = (AtkUnitBase*)args.Addon.Address;
-        if (unit == null)
-            return;
-        ParameterProbe.Clear();
-        for (var i = 0; i < unit->AtkValuesCount; i++)
-        {
-            var v = unit->AtkValues[i];
-            var text = v.Type switch
-            {
-                AtkValueType.Int => v.Int.ToString(),
-                AtkValueType.UInt => v.UInt.ToString(),
-                AtkValueType.Bool => v.Byte != 0 ? "true" : "false",
-                AtkValueType.String or AtkValueType.ManagedString
-                    or AtkValueType.ConstString => (v.String.Value != null ? "\"" + v.String.ToString() + "\"" : "\"\""),
-                _ => $"({v.Type})",
-            };
-            ParameterProbe.Add($"[{i}] {text}");
-        }
-        ParameterProbeUtc = DateTime.UtcNow;
-        Log.Information($"Chocobo Mammet: {ParameterAddon} {type}, {ParameterProbe.Count} values: {string.Join(" ", ParameterProbe.Take(80))}");
-    }
-
     private void OnProgress(Achievement* self, uint id, uint current, uint max)
     {
         progressHook!.Original(self, id, current, max);
         try
         {
             var ach = Data.Achievements.FirstOrDefault(a => a.Id == id);
-            if (ach == null || ach.Chain == Chain.None || !State.Valid)
+            if (ach == null || ach.Chain == Chain.None || !State.Valid || GameState.CurrentContentId() != State.ContentId)
                 return;
-            var c = Character;
-            if (ach.Chain == Chain.Races) c.Races = (int)current;
-            else c.Wins = (int)current;
-            c.CountsSeenUtc = DateTime.UtcNow;
             LastProgress = $"{ach.Name}: {current}/{max} at {DateTime.Now:HH:mm:ss}";
-            Config.Save();
+            var c = Character;
+            var top = id is ChocoData.OffToTheRaces4 or ChocoData.WinningestJockey;
+            if (Rules.MergeCount(ach.Chain == Chain.Races ? c.Races : c.Wins, (int)current, top) is not { } count)
+                return;
+            if (ach.Chain == Chain.Races) c.Races = count;
+            else c.Wins = count;
+            if (top)
+                c.CountsSeenUtc = DateTime.UtcNow;
+            MarkDirty();
             Request();
         }
         catch (Exception e)
@@ -198,23 +217,38 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
     }
 
-    /// <summary>Ask the server for the race and win counts now (button, after a race, window open).</summary>
-    public void AskForCounts()
+    /// <summary>Seconds until the Refresh button works again, 0 when it's ready.</summary>
+    public int RefreshWait => Math.Max(0, (int)Math.Ceiling((lastRefresh + RefreshCooldown - DateTime.UtcNow).TotalSeconds));
+
+    /// <summary>The Refresh button: the achievement list if the game doesn't have it, and both counts.</summary>
+    public void Refresh()
     {
-        if (!State.Valid)
+        if (!State.Valid || RefreshWait > 0)
             return;
-        lastAsk = DateTime.UtcNow;
-        GameState.AskForCounts(State.CountProbes(Character).ToList());
+        lastRefresh = DateTime.UtcNow;
+        GameState.AskForAchievements();
+        AskForCounts();
+    }
+
+    /// <summary>Queue the race and win count requests; OnUpdate sends them one at a time.</summary>
+    private void AskForCounts()
+    {
+        foreach (var id in State.CountProbes(Character))
+            if (!askQueue.Contains(id))
+                askQueue.Enqueue(id);
     }
 
     private void OnUpdate(IFramework framework)
     {
         if (!ClientState.IsLoggedIn)
         {
+            if (State.Valid)
+                Forget();
             dtrEntry.Shown = false;
             return;
         }
         var now = DateTime.UtcNow;
+        SaveIfDirty();
 
         // Window just opened: refresh the achievement list and stale counts.
         if (mainWindow.IsOpen && !wasOpen && State.Valid && Config.AskServer)
@@ -223,11 +257,16 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (Character.CountsSeenUtc is not { } seen || now - seen > CountsStale)
                 askAt ??= now;
         }
-        wasOpen = mainWindow.IsOpen;
-        if (askAt is { } at && now >= at && now - lastAsk > TimeSpan.FromSeconds(2))
+        wasOpen = mainWindow.IsOpen && State.Valid;
+        if (askAt is { } at && now >= at && State.Valid)
         {
             askAt = null;
             AskForCounts();
+        }
+        if (State.Valid && now - lastAsk >= AskGap && askQueue.TryDequeue(out var ask))
+        {
+            lastAsk = now;
+            GameState.AskForCount(ask);
         }
 
         var due = pendingSince is { } since && now - since >= Debounce
@@ -241,11 +280,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
             {
                 if (State.Read(CharacterFor))
                 {
-                    var mem = Character;
-                    if (mem.Name.Length == 0)
-                        mem.Name = PlayerState.Instance()->CharacterNameString;
-                    Steps = Rules.Plan(Data, State.Snapshot, mem.Bird);
+                    Steps = Data.Usable ? Rules.Plan(Data, State.Snapshot, Character.Bird) : new();
                 }
+                UpdateServerInfoBar();
                 readFailed = false;
             }
             catch (Exception e)
@@ -255,7 +292,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 readFailed = true;
             }
         }
+    }
 
+    /// <summary>After each read, and when its setting changes.</summary>
+    public void UpdateServerInfoBar()
+    {
         var s = State.Snapshot;
         dtrEntry.Shown = Config.ShowServerInfoBar && State.Valid && (s.Races != null || s.Wins != null);
         if (dtrEntry.Shown)
@@ -270,5 +311,16 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
     }
 
-    private void OnCommand(string command, string args) => mainWindow.Toggle();
+    private void OnCommand(string command, string args)
+    {
+        if (args.Trim().Equals("checks", StringComparison.OrdinalIgnoreCase))
+        {
+            Config.ShowChecks = !Config.ShowChecks;
+            MarkDirty();
+            if (Config.ShowChecks)
+                OpenWindow();
+            return;
+        }
+        mainWindow.Toggle();
+    }
 }

@@ -14,10 +14,14 @@ public class Configuration : IPluginConfiguration
 
     /// <summary>
     /// Ask the server for the race and win counts (the same request the Achievements window sends when you look at
-    /// an achievement) after each race and when the window opens. Off = counts only update when you open the
-    /// Achievements window yourself.
+    /// an achievement) after each race and when the window opens, and for the achievement list if the game hasn't
+    /// loaded it. Off by default: then only the Refresh button asks, and counts also update when you look at the
+    /// racing achievements in the Achievements window.
     /// </summary>
-    public bool AskServer = true;
+    public bool AskServer = false;
+
+    /// <summary>Show the Checks tab with raw readings (/chocorace checks toggles it).</summary>
+    public bool ShowChecks = false;
 
     /// <summary>Hide finished achievements on the Plan tab.</summary>
     public bool HideDone = false;

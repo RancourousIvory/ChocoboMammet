@@ -46,10 +46,24 @@ Check(Rules.StatCap(1, 2) == 100 && Rules.StatCap(9, 4) == 500, "stat caps 100 /
 Check(Rules.ChildPedigree(3, 5) == 4 && Rules.ChildPedigree(9, 9) == 9, "child pedigree = lower + 1, max 9");
 Check(Rules.BirdsToPedigree9(1) == 8, "8 birds from the starter to pedigree 9");
 
+Check(Enumerable.Range(1, 9).All(p => Enumerable.Range(5, 16).All(st => Enumerable.Range(1, 50).All(r =>
+    Rules.Rating(p, st, r) == (int)Math.Floor((10.0 * p + 2.0 * st - 5) / 25.0 * (10 + r) + 1e-9)))), "rating: whole-number maths gives the same floor everywhere");
+Check(Rules.MergeCount(null, 640, true) == 640 && Rules.MergeCount(1, 640, true) == 640 && Rules.MergeCount(null, 0, true) == 0, "counts: the top tier sets the count");
+Check(Rules.MergeCount(640, 1, false) == 640 && Rules.MergeCount(640, 0, false) == 640 && Rules.MergeCount(null, 0, false) == null, "counts: a finished lower tier can't lower or invent the count");
+Check(Rules.MergeCount(640, 0, true) == 640 && Rules.MergeCount(64, 65, false) == 65, "counts: an empty reply keeps the count, a lower tier can raise it");
+Check(Rules.Plausible(new Bird()) && !Rules.Plausible(new Bird { Pedigree = 0 }) && !Rules.Plausible(new Bird { Stars = [5, 1, 1, 1, 1] }), "bird: out-of-range values are refused");
+var kweh = new Bird { Name = "Kweh" };
+Check(kweh.SameAs(kweh.Copy()) && !kweh.SameAs(new Bird { Name = "Kweh", Rank = 2 }) && !ReferenceEquals(kweh.Stars, kweh.Copy().Stars), "bird: copy and compare");
+Check(d.BirdName(3, 0) == "Teioh" && d.BirdName(0, 0) == "", "bird: names come from the game data");
+Check(d.ManualsFromRace.Count == 5 && d.ManualsFromRace[4].Contains("Super Sprint"), "race 4 unlocks the Super Sprint manual");
+var sprint = d.Abilities.Single(a => a.Name == "Super Sprint");
+Check(d.ManualFor[sprint.Id].Race == 4, "Super Sprint's manual points at race 4");
+
 // Plans.
 void Show(string label, System.Collections.Generic.List<Step> p) { Console.WriteLine($"   -- {label}"); foreach (var st in p) Console.WriteLine($"      [{st.Kind}] {st.Title} | {st.Detail}"); }
 var fresh = Rules.Plan(d, new Snapshot(), null);
 Show("fresh", fresh);
+Check(d.Achievements.Where(a => a.Chain == Chain.None).All(a => fresh.Any(st => st.AchievementId == a.Id)), "fresh: every achievement outside the race and win chains has a line");
 Check(fresh[0].Title.Contains("So You Want to Be a Jockey"), "fresh: unlock first");
 
 var mid = new Snapshot { QuestDone = _ => true, AchievementDone = id => id is ChocoData.OffToTheRaces1 or ChocoData.BreakingTheMaiden, Races = 64, Wins = 9, ItemCount = id => id == 9590 ? 1 : 0 };
@@ -65,6 +79,9 @@ var p3 = Rules.Plan(d, late, new Bird { Name = "Nine", Pedigree = 9, Rank = 30, 
 Show("late", p3);
 Check(p3.Any(st => st.Title.StartsWith("Training Day") && st.Detail.Contains("rank 49")), "late: 18 stars reaches 285 at rank 49");
 Check(p3.Any(st => st.Title == "Chocobo Challenge" && st.Detail.Contains("Next is Race 11")), "late: challenge race 11 next");
+
+var reached = Rules.Plan(d, late, new Bird { Name = "Ten", Pedigree = 9, Rank = 50, Stars = [4, 4, 4, 4, 4] });
+Check(reached.Any(st => st.AchievementId == ChocoData.TrainingDay && st.Detail.Contains("already at rating 300")), "late: rating reached reads as reached");
 
 Console.WriteLine(fails == 0 ? "\nAll checks passed." : $"\n{fails} check(s) failed.");
 return fails == 0 ? 0 : 1;

@@ -7,7 +7,7 @@ A Dalamud plugin for Gold Saucer chocobo racing: it tracks all twelve chocobo ra
 
 ## Commands
 
-`/chocorace` opens the window. The server info bar shows `Races 1,234/3,000 · Wins 210/500` once the counts are known; click it to open the window.
+`/chocorace` opens the window. The server info bar shows `Races 1,234/3,000 · Wins 210/500` once the counts are known; click it to open the window. `/chocorace checks` shows or hides a tab of raw readings, for checking or reporting a problem.
 
 ## Tabs
 
@@ -15,21 +15,23 @@ A Dalamud plugin for Gold Saucer chocobo racing: it tracks all twelve chocobo ra
 |---|---|
 | Plan | What to do now (unlock quests, race to rank 40, retire and cover, collect or register a fledgling), what's coming up (Training Day, Challenge, race and win counts) and what's done |
 | Achievements | All twelve with done/to do, progress bars for the race and win chains, and rewards |
-| My chocobo | Enter your bird (name, sex, pedigree, rank, stars, abilities). Shows rating, class, peak rating, stat caps, whether it can reach 285 and 271, and what Grade 3 feeding would cost |
+| My chocobo | Your bird (name, sex, pedigree, rank, stars, abilities), read from the game or entered by hand. Shows rating, class, peak rating, stat caps, whether it can reach 285 and 271, and what Grade 3 feeding would cost |
 | Breeding | Registrations, permissions and proofs of covering in your bags; permission prices and covering fees by grade; inheritance rules |
 | Challenge | The 15 Chocobo Challenge races with the rating each needs and the manuals it unlocks; tick the ones you've cleared |
 | Abilities | Every racing ability from the game data, active or passive, and its manual price |
-| Checks | Raw readings, plus a capture of the race chocobo parameter window (see below) |
 
 ## What it reads
 
 - **Achievements**: once the game has loaded the achievement list (it loads when the Achievements window opens). Remembered per character after that.
-- **Race and win counts**: from the progress of the next unfinished achievement in each chain (Off to the Races, Winning Jockey). The plugin catches the progress whenever the game receives it. With "Auto-refresh after races" on, it asks for it after each race and when its window opens, using the same request the Achievements window sends when you look at an achievement.
+- **Race and win counts**: from the progress of the last achievement in each chain (Off to the Races IV, Winningest Jockey), which carries the full count. The plugin catches the progress whenever the game receives it, and **Refresh counts** asks for it.
 - **Quests**: the three racing quests and Gold Saucer access.
-- **Bags and opened saddlebag**: registrations, covering permissions, Proof of Covering, Grade 3 feeds, MGP.
+- **Bags and opened saddlebag**: registrations, covering permissions, Proof of Covering, MGP. Retainers aren't counted.
 - **Challenge clears**: races 4, 6, 8, 10 and 12 unlock training manuals, so their clears are read from those unlocks; tick the others yourself.
+- **Your racing chocobo**: once the game has loaded it, which happens when you open the Chocobo page of the Gold Saucer window. You can also enter it by hand on the My chocobo tab.
 
-The racing chocobo itself (pedigree, stars, rank) isn't in any known memory structure, so you enter it on the My chocobo tab. To help wire it up later, the Checks tab captures every value in the RaceChocoboParameter window when you open your chocobo's parameters at the Race Chocobo Trainer (also written to the Dalamud log).
+## What it asks the server
+
+Nothing, unless you press **Refresh counts** or turn on **Refresh automatically** (off by default). Both send the requests the game's own Achievements window makes: your progress on Off to the Races IV and Winningest Jockey, and your achievement list if the game hasn't loaded it yet. With the setting on, that happens after each race, and when the window opens if the counts are over 10 minutes old.
 
 ## Game data facts (from the installed game, checked by the harness)
 
@@ -60,7 +62,7 @@ Custom repositories aren't reviewed by the Dalamud team. Only add repositories y
 
 1. Build: `dotnet build -c Release` in `ChocoboMammet/` (needs the .NET 10 SDK and XIVLauncher installed).
 2. In game: `/xlsettings` → **Experimental** → **Dev Plugin Locations** → add
-   the full path to `ChocoboMammet\bin\Release\ChocoboMammet.dll` in your clone → Save.
+   the full path to `ChocoboMammet\ChocoboMammet\bin\Release\ChocoboMammet.dll` in your clone → Save.
 3. `/xlplugins` → **Dev Tools** → **Installed Dev Plugins** → enable **Chocobo Mammet**.
 
 After a rebuild, disable and re-enable the plugin (or turn on auto-reload in the dev plugin list).

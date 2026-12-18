@@ -7,7 +7,7 @@ using FFXIVClientStructs.FFXIV.Client.Game.UI;
 namespace ChocoboMammet;
 
 /// <summary>
-/// Reads what the plan needs from game memory. Read only, except <see cref="AskForCounts"/> and
+/// Reads what the plan needs from game memory. Read only, except <see cref="AskForCount"/> and
 /// <see cref="AskForAchievements"/>, which send the same requests the Achievements window does.
 /// </summary>
 public sealed unsafe class GameState
@@ -32,7 +32,40 @@ public sealed unsafe class GameState
     public GameState(ChocoData data)
     {
         this.data = data;
-        watchedItems = data.Registrations.Keys.Concat(data.Grade3Feeds.Select(f => f.ItemId)).Append(ChocoData.LetheWater).ToHashSet();
+        watchedItems = data.Registrations.Keys.ToHashSet();
+    }
+
+    /// <summary>The bird the game holds right now, for the Checks tab; null if it hasn't loaded one.</summary>
+    public Bird? GameBird { get; private set; }
+    public string BirdStatus { get; private set; } = "not read yet";
+
+    // The last bird taken from the game, so hand edits survive until the game's data changes, and the previous
+    // character's bird isn't given to the next one if the game still holds it after a character switch.
+    private Bird? lastTaken;
+    private Bird? leftover;
+    private ulong leftoverOwner;
+
+    /// <summary>Forget the character: logged out.</summary>
+    public void Invalidate()
+    {
+        if (!Valid)
+            return;
+        leftover = GameBird;
+        leftoverOwner = ContentId;
+        Valid = false;
+        ContentId = 0;
+        Snapshot = new Snapshot();
+        Links.Clear();
+        GameBird = null;
+        lastTaken = null;
+        BirdStatus = "not read yet";
+    }
+
+    /// <summary>The logged-in character's content id right now, 0 if none.</summary>
+    public static ulong CurrentContentId()
+    {
+        var ps = PlayerState.Instance();
+        return ps == null ? 0 : ps->ContentId;
     }
 
     public bool Read(Func<ulong, CharacterData> memFor)
@@ -42,9 +75,11 @@ public sealed unsafe class GameState
         var ui = UIState.Instance();
         if (ps == null || ps->ContentId == 0 || inv == null || ui == null)
         {
-            Valid = false;
+            Invalidate();
             return false;
         }
+        if (Valid && ContentId != ps->ContentId)
+            Invalidate();
         ContentId = ps->ContentId;
         var mem = memFor(ContentId);
 
@@ -71,6 +106,16 @@ public sealed unsafe class GameState
             quests[q] = QuestManager.IsQuestComplete(q);
 
         ReadAchievements(mem);
+        try
+        {
+            ReadBird(mem);
+        }
+        catch (Exception e)
+        {
+            // After a patch the rest of the plan should still work.
+            GameBird = null;
+            BirdStatus = "couldn't be read: " + e.Message;
+        }
 
         Links.Clear();
         foreach (var c in data.Challenge)
@@ -108,27 +153,71 @@ public sealed unsafe class GameState
         foreach (var a in data.Achievements)
             if (sheet.TryGetRow(a.Id, out var row) && Plugin.UnlockState.IsAchievementComplete(row))
                 done.Add(a.Id);
+        if (mem.AchievementsKnown && mem.AchievementsDone.SetEquals(done))
+            return;
         mem.AchievementsDone = done;
         mem.AchievementsKnown = true;
+        Plugin.MarkDirty();
     }
 
-    /// <summary>The lowest unfinished achievement of each count chain: its progress is the race or win count.</summary>
-    public IEnumerable<uint> CountProbes(CharacterData mem)
+    /// <summary>
+    /// Copies the racing chocobo once the game has loaded it. Never asks for it. The game's own rating has to match
+    /// <see cref="Rules.Rating"/>, otherwise something was misread and the bird stays as the player entered it.
+    /// </summary>
+    private void ReadBird(CharacterData mem)
     {
-        foreach (var chain in new[] { Chain.Races, Chain.Wins })
+        GameBird = null;
+        var m = RaceChocoboManager.Instance();
+        if (m == null || m->State != RaceChocoboManager.RaceChocoboState.Loaded || m->Rank == 0)
         {
-            var next = data.Achievements.Where(a => a.Chain == chain && !mem.AchievementsDone.Contains(a.Id)).OrderBy(a => a.Target).FirstOrDefault();
-            if (next != null)
-                yield return next.Id;
+            BirdStatus = "the game hasn't loaded your racing chocobo";
+            return;
         }
+        RaceChocoboAttributeValues stars;
+        m->GetAttributesStars(&stars);
+        var bird = new Bird
+        {
+            Name = data.BirdName(m->NameFirst, m->NameLast),
+            Sex = m->IsFemale ? Sex.Female : Sex.Male,
+            Pedigree = m->GetPedigreeLevel(),
+            Rank = m->Rank,
+            Stars = [(int)stars.MaximumSpeed + 1, (int)stars.Acceleration + 1, (int)stars.Endurance + 1, (int)stars.Stamina + 1, (int)stars.Cunning + 1],
+            LearnedAbility = m->AbilityLearned,
+            HereditaryAbility = m->AbilityHereditary,
+        };
+        GameBird = bird;
+        var rating = m->GetRating();
+        if (!Rules.Plausible(bird) || Rules.Rating(bird.Pedigree, bird.StarTotal, bird.Rank) != rating)
+        {
+            BirdStatus = $"ignored: the values don't add up to the game's rating {rating}";
+            return;
+        }
+        if (leftover != null && leftoverOwner != ContentId && bird.SameAs(leftover))
+        {
+            BirdStatus = "ignored: still the previous character's chocobo";
+            return;
+        }
+        leftover = null;
+        BirdStatus = $"read from the game, rating {rating}";
+        if (bird.SameAs(lastTaken))
+            return;
+        lastTaken = bird;
+        mem.Bird = bird.Copy();
+        mem.BirdSeenUtc = DateTime.UtcNow;
+        Plugin.MarkDirty();
     }
 
-    public static void AskForCounts(IEnumerable<uint> ids)
+    /// <summary>
+    /// The top achievement of each unfinished count chain. All tiers share one counter, and only the top one is sure
+    /// to still be open, whatever the plugin knows about the lower ones.
+    /// </summary>
+    public IEnumerable<uint> CountProbes(CharacterData mem) =>
+        new[] { ChocoData.OffToTheRaces4, ChocoData.WinningestJockey }.Where(id => !mem.AchievementsDone.Contains(id));
+
+    public static void AskForCount(uint id)
     {
         var a = Achievement.Instance();
-        if (a == null)
-            return;
-        foreach (var id in ids)
+        if (a != null)
             a->RequestAchievementProgress(id);
     }
 

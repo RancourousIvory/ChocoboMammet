@@ -35,6 +35,15 @@ public sealed class MainWindow : ThemedWindow
             ImGui.TextColored(Grey, "Log in to a character.");
             return;
         }
+        if (Plugin.WrongLanguage)
+            ImGui.TextColored(Amber, "Chocobo Mammet only works on an English game client for now.");
+        if (!D.Usable)
+        {
+            ImGui.TextColored(Amber, "Game data didn't match what this plugin expects (after a patch?):");
+            foreach (var p in D.Problems)
+                ImGui.BulletText(p);
+            return;
+        }
         DrawHeader();
         if (!ImGui.BeginTabBar("tabs"))
             return;
@@ -44,7 +53,8 @@ public sealed class MainWindow : ThemedWindow
         Tab("Breeding", DrawBreeding);
         Tab("Challenge", DrawChallenge);
         Tab("Abilities", DrawAbilities);
-        Tab("Checks", DrawChecks);
+        if (plugin.Config.ShowChecks)
+            Tab("Checks", DrawChecks);
         ImGui.EndTabBar();
     }
 
@@ -53,9 +63,15 @@ public sealed class MainWindow : ThemedWindow
         if (!ImGui.BeginTabItem(name))
             return;
         ImGui.BeginChild("##" + name);
-        draw();
-        ImGui.EndChild();
-        ImGui.EndTabItem();
+        try
+        {
+            draw();
+        }
+        finally
+        {
+            ImGui.EndChild();
+            ImGui.EndTabItem();
+        }
     }
 
     private void DrawHeader()
@@ -65,26 +81,34 @@ public sealed class MainWindow : ThemedWindow
         ImGui.TextColored(Yellow, anyKnown ? $"{known.Count}/12 achievements, {known.Sum(a => a.Points)}/75 points" : "Achievements not read yet");
         ImGui.SameLine();
         ImGui.TextColored(Grey, $"  Races {S.Races?.ToString("N0") ?? "?"}  ·  Wins {S.Wins?.ToString("N0") ?? "?"}  ·  {S.Mgp:N0} MGP");
-        if (ImGui.Button("Refresh counts"))
-            plugin.AskForCounts();
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Asks the server for your race and win counts, as the Achievements window does.");
+        var wait = plugin.RefreshWait;
+        ImGui.BeginDisabled(wait > 0);
+        if (ImGui.Button(wait > 0 ? $"Refresh counts ({wait})###refresh" : "Refresh counts###refresh"))
+            plugin.Refresh();
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip("Asks the server for your race and win counts, and for your achievement list if the game\nhasn't loaded it yet. These are the requests the Achievements window makes.");
         ImGui.SameLine();
         var c = plugin.Config;
-        var changed = ImGui.Checkbox("Auto-refresh after races", ref c.AskServer);
+        var changed = ImGui.Checkbox("Refresh automatically", ref c.AskServer);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Does the same as the button by itself: after each race, and when this window opens if the counts are over\n10 minutes old. Off, the plugin never asks the server for anything unless you press the button.");
         ImGui.SameLine();
         changed |= ImGui.Checkbox("Counts in server info bar", ref c.ShowServerInfoBar);
         if (changed)
-            c.Save();
+        {
+            Save();
+            plugin.UpdateServerInfoBar();
+        }
         if (!anyKnown)
-            ImGui.TextColored(Amber, "Open the game's Achievements window once so the plugin can see which racing achievements you have.");
+            ImGui.TextColored(Amber, "Press Refresh counts or open the game's Achievements window once so the plugin can see which racing achievements you have.");
     }
 
     private void DrawPlan()
     {
         var c = plugin.Config;
         if (ImGui.Checkbox("Hide finished", ref c.HideDone))
-            c.Save();
+            Save();
         foreach (var kind in new[] { StepKind.Now, StepKind.Later, StepKind.Done })
         {
             var steps = plugin.Steps.Where(s => s.Kind == kind).ToList();
@@ -108,12 +132,6 @@ public sealed class MainWindow : ThemedWindow
                 }
                 ImGui.Spacing();
             }
-        }
-        if (D.Problems.Count > 0)
-        {
-            ImGui.TextColored(Amber, "Game data didn't match what this plugin expects (after a patch?):");
-            foreach (var p in D.Problems)
-                ImGui.BulletText(p);
         }
     }
 
@@ -158,8 +176,8 @@ public sealed class MainWindow : ThemedWindow
         var mem = plugin.Character;
         if (mem.Bird == null)
         {
-            ImGui.TextWrapped("The game keeps your racing chocobo on the server, so enter it here (Race Chocobo Trainer → check your chocobo's parameters).");
-            if (ImGui.Button("Add my racing chocobo"))
+            ImGui.TextWrapped("Open the Chocobo page of the Gold Saucer window in game, and the plugin reads your racing chocobo from there. Or enter it by hand.");
+            if (ImGui.Button("Enter it by hand"))
             {
                 mem.Bird = new Bird();
                 Save();
@@ -167,6 +185,9 @@ public sealed class MainWindow : ThemedWindow
             return;
         }
         var b = mem.Bird;
+        ImGui.TextColored(Grey, mem.BirdSeenUtc is { } seen
+            ? $"Last read from the game {seen.ToLocalTime():ddd d MMM HH:mm}. Open the Gold Saucer window's Chocobo page to update it."
+            : "Entered by hand. Open the Gold Saucer window's Chocobo page to read it from the game.");
         var changed = false;
         ImGui.SetNextItemWidth(220);
         changed |= ImGui.InputText("Name", ref b.Name, 40);
@@ -204,13 +225,14 @@ public sealed class MainWindow : ThemedWindow
                           "Stats don't pass to children and don't change the rating, so feed your final racer, not birds you'll retire at 40.");
         if (b.Rank >= Rules.RetireRank && b.Pedigree < Rules.MaxPedigree)
             ImGui.TextColored(Amber, "Rank 40: ready to retire and cover (see Plan).");
-        if (ImGui.Button("New chocobo (replace)"))
+        if (ImGui.Button("New chocobo (replace)") && ImGui.GetIO().KeyCtrl)
         {
             mem.Bird = new Bird { Pedigree = Math.Min(9, b.Pedigree + 1) };
+            mem.BirdSeenUtc = null;
             Save();
         }
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Start a new entry after registering a fledgling (pedigree one higher than this one).");
+            ImGui.SetTooltip("Hold Ctrl and click to clear this entry and start a new one, after registering\na fledgling (pedigree one higher than this one).");
     }
 
     private void Readiness(string what, int target, Bird b)
@@ -313,8 +335,7 @@ public sealed class MainWindow : ThemedWindow
             ImGui.TableNextColumn();
             ImGui.TextColored(rating >= c.Rating ? Green : Grey, c.Rating.ToString());
             ImGui.TableNextColumn();
-            var manuals = D.Manuals.Where(m => m.UnlockLink == c.UnlockLink && c.UnlockLink != 0).Select(m => m.Ability).ToList();
-            ImGui.TextWrapped(string.Join(", ", manuals));
+            ImGui.TextWrapped(D.ManualsFromRace.TryGetValue(c.Number, out var manuals) ? manuals : "");
         }
         ImGui.EndTable();
         ImGui.TextColored(Grey, "Races 4, 6, 8, 10 and 12 are ticked automatically from the manuals they unlock; tick the rest yourself.");
@@ -338,14 +359,10 @@ public sealed class MainWindow : ThemedWindow
             ImGui.TableNextColumn(); ImGui.TextUnformatted(a.Active ? "active" : "passive");
             ImGui.TableNextColumn(); ImGui.TextWrapped(a.Description);
             ImGui.TableNextColumn();
-            var m = D.Manuals.FirstOrDefault(x => x.Ability == a.Name || x.Ability == a.Name + " I");
-            if (m == null)
-                ImGui.TextColored(Grey, "no manual");
+            if (D.ManualFor.TryGetValue(a.Id, out var m))
+                ImGui.TextUnformatted($"{m.Manual.Cost:N0} MGP" + (m.Race != 0 ? $", after race {m.Race}" : ""));
             else
-            {
-                var race = D.Challenge.FirstOrDefault(c => c.UnlockLink == m.UnlockLink && m.UnlockLink != 0);
-                ImGui.TextUnformatted($"{m.Cost:N0} MGP" + (race != null ? $", after race {race.Number}" : ""));
-            }
+                ImGui.TextColored(Grey, "no manual");
         }
         ImGui.EndTable();
     }
@@ -360,19 +377,20 @@ public sealed class MainWindow : ThemedWindow
         ImGui.TextColored(Yellow, "Challenge unlock links (manual / clear?)");
         foreach (var c in D.Challenge)
             ImGui.BulletText($"{c.Number}: clear link {c.ClearLink} = {Fmt(S.UnlockLink(c.ClearLink))}" + (c.UnlockLink != 0 ? $", manual link {c.UnlockLink} = {Fmt(S.UnlockLink(c.UnlockLink))}" : ""));
-        ImGui.TextColored(Yellow, "Race chocobo parameter window");
-        if (plugin.ParameterProbeUtc is not { } t)
-            ImGui.TextColored(Grey, "Open your chocobo's parameters at the Race Chocobo Trainer to capture what the window shows. It's also written to the Dalamud log.");
-        else
-        {
-            ImGui.TextColored(Grey, $"Captured {t.ToLocalTime():HH:mm:ss}:");
-            ImGui.TextWrapped(string.Join("  ", plugin.ParameterProbe));
-            if (ImGui.Button("Copy"))
-                ImGui.SetClipboardText(string.Join("\n", plugin.ParameterProbe));
-        }
+        ImGui.TextColored(Yellow, "Racing chocobo");
+        ImGui.BulletText(plugin.State.BirdStatus);
+        if (plugin.State.GameBird is { } g)
+            ImGui.BulletText($"{g.Name}, {g.Sex}, pedigree {g.Pedigree}, rank {g.Rank}, stars {string.Join("/", g.Stars)}, learned {AbilityName(g.LearnedAbility)}, hereditary {AbilityName(g.HereditaryAbility)}, our rating {Rules.Rating(g.Pedigree, g.StarTotal, g.Rank)}");
     }
+
+    private string AbilityName(uint id) => D.Abilities.FirstOrDefault(a => a.Id == id)?.Name ?? "none";
 
     private static string Fmt(bool? b) => b == null ? "?" : b.Value ? "set" : "not set";
 
-    private void Save() => plugin.Config.Save();
+    /// <summary>Save soon, and rebuild the plan.</summary>
+    private void Save()
+    {
+        Plugin.MarkDirty();
+        plugin.Request();
+    }
 }

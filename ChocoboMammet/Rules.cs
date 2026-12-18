@@ -16,7 +16,20 @@ public static class Rules
 
     /// <summary>Rating = floor((10 × pedigree + 2 × total stars − 5) ÷ 25 × (10 + rank)). Feeds and abilities don't count.</summary>
     public static int Rating(int pedigree, int stars, int rank) =>
-        (int)Math.Floor((10.0 * pedigree + 2.0 * stars - 5) / 25.0 * (10 + rank) + 1e-9);
+        (10 * pedigree + 2 * stars - 5) * (10 + rank) / 25;
+
+    /// <summary>
+    /// The race or win count after a progress reply. The chain's top tier carries the true count. A lower tier only
+    /// ever raises it, because a tier that's already complete may report its own target (1/1) or nothing.
+    /// </summary>
+    public static int? MergeCount(int? known, int current, bool topTier) =>
+        current <= 0 ? known ?? (topTier ? 0 : null)
+        : topTier ? current
+        : Math.Max(known ?? 0, current);
+
+    /// <summary>A bird the game handed over is only believable if every value is in range.</summary>
+    public static bool Plausible(Bird b) =>
+        b.Pedigree is >= 1 and <= MaxPedigree && b.Rank is >= 1 and <= MaxRank && b.Stars.Length == 5 && b.Stars.All(s => s is >= 1 and <= 4);
 
     /// <summary>A stat's cap: 40 × (pedigree + stars) − 20. Starter (P1, 2★) = 100, P9 4★ = 500.</summary>
     public static int StatCap(int pedigree, int stars) => 40 * (pedigree + stars) - 20;
@@ -96,7 +109,7 @@ public static class Rules
         if (bird == null)
         {
             if (s.QuestDone(ChocoData.RideQuest))
-                steps.Add(new Step(StepKind.Now, "Enter your racing chocobo on the My chocobo tab", "Pedigree, stars and rank aren't readable from memory yet; with them the plan can say when to retire and what your rating is."));
+                steps.Add(new Step(StepKind.Now, "Show the plugin your racing chocobo", "Open the Chocobo page of the Gold Saucer window so the game loads it, or enter it on the My chocobo tab. With its pedigree, stars and rank the plan can say when to retire it and what its rating is."));
         }
         else
         {
@@ -120,7 +133,9 @@ public static class Rules
             {
                 var need = StarsFor(ChocoData.TrainingDayRating, bird.Pedigree);
                 var rank = RankFor(ChocoData.TrainingDayRating, bird.Pedigree, bird.StarTotal);
-                var detail = rank != null
+                var detail = rating >= ChocoData.TrainingDayRating
+                    ? $"{name} is already at rating {rating}, so you should have this one. Open the Achievements window to refresh the list."
+                    : rank != null
                     ? $"{name} reaches 285 at rank {rank} (rating {rating} now at rank {bird.Rank})."
                     : bird.Pedigree < MaxPedigree
                         ? $"Needs a pedigree 9 bird with at least {StarsFor(ChocoData.TrainingDayRating, MaxPedigree)} stars; {name} peaks at {Rating(bird.Pedigree, bird.StarTotal, MaxRank)}."
@@ -153,7 +168,10 @@ public static class Rules
             steps.Add(new Step(StepKind.Later, $"{nextAch.Name}: {have} {label}", tail, nextAch.Id));
         }
 
-        // Anything not covered above stays visible.
+        // Anything not covered above stays visible. Later race and win tiers wait for the tier before them.
+        var covered = steps.Select(x => x.AchievementId).ToHashSet();
+        foreach (var a in d.Achievements.Where(a => a.Chain == Chain.None && !Done(a.Id) && !covered.Contains(a.Id)))
+            steps.Add(new Step(StepKind.Later, a.Name, a.Description, a.Id));
         foreach (var a in d.Achievements.Where(a => Done(a.Id)))
             steps.Add(new Step(StepKind.Done, a.Name, a.Reward, a.Id));
         return steps;

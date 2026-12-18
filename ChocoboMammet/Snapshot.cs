@@ -28,7 +28,7 @@ public sealed class Snapshot
     public Func<int, bool> ChallengeTicked { get; init; } = _ => false;
 }
 
-/// <summary>The racing chocobo as the player entered it (the game keeps it server-side; see Checks).</summary>
+/// <summary>The racing chocobo, read from the game once it has loaded it, or entered by hand.</summary>
 [Serializable]
 public sealed class Bird
 {
@@ -43,14 +43,26 @@ public sealed class Bird
     public uint LearnedAbility;
     public uint HereditaryAbility;
     public int StarTotal => Stars[0] + Stars[1] + Stars[2] + Stars[3] + Stars[4];
+
+    public bool SameAs(Bird? o) => o != null && Name == o.Name && Sex == o.Sex && Pedigree == o.Pedigree && Rank == o.Rank
+        && LearnedAbility == o.LearnedAbility && HereditaryAbility == o.HereditaryAbility && Stars.AsSpan().SequenceEqual(o.Stars);
+
+    public Bird Copy() => new()
+    {
+        Name = Name, Sex = Sex, Pedigree = Pedigree, Rank = Rank, Stars = [.. Stars],
+        LearnedAbility = LearnedAbility, HereditaryAbility = HereditaryAbility,
+    };
 }
 
 /// <summary>Per-character state the plugin remembers between sessions.</summary>
 [Serializable]
 public sealed class CharacterData
 {
-    public string Name = "";
     public Bird? Bird;
+
+    /// <summary>When the bird was last read from the game, null if it was only ever entered by hand.</summary>
+    public DateTime? BirdSeenUtc;
+
     public HashSet<uint> AchievementsDone = new();
     public bool AchievementsKnown;
     public int? Races;

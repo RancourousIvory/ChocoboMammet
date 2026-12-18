@@ -69,6 +69,15 @@ public sealed class ChocoData
     public IReadOnlyDictionary<uint, RegItem> Registrations { get; }
     public IReadOnlyList<string> StatNames { get; }
 
+    /// <summary>Learnable manual and the challenge race that unlocks it, by ability id.</summary>
+    public IReadOnlyDictionary<uint, (Manual Manual, int Race)> ManualFor { get; }
+
+    /// <summary>Abilities whose manuals each challenge race unlocks, by race number.</summary>
+    public IReadOnlyDictionary<int, string> ManualsFromRace { get; }
+
+    /// <summary>True when every table loaded as expected. If not, the window shows the problems instead of the tabs.</summary>
+    public bool Usable => Problems.Count == 0;
+
     /// <summary>Covering fee in gil by the higher parent's grade (pedigree), index 1..9.</summary>
     public int[] CoveringFee { get; } = new int[10];
 
@@ -82,11 +91,23 @@ public sealed class ChocoData
     public List<string> Problems { get; } = new();
 
     private readonly Dictionary<uint, string> questNames = new();
+    private readonly Dictionary<int, string> birdNames = new();
+
+    /// <summary>A racing chocobo's name from its two name parts.</summary>
+    public string BirdName(int first, int last) =>
+        $"{birdNames.GetValueOrDefault(first, "")} {birdNames.GetValueOrDefault(last, "")}".Trim();
 
     public ChocoData(ISheets sheets)
     {
         var items = sheets.Sheet<Item>();
         string ItemName(uint id) => items.TryGetRow(id, out var r) ? r.Name.ExtractText() : "";
+
+        // A patch can change a racing sheet's columns: report that instead of failing to load.
+        void Load(string what, System.Action read)
+        {
+            try { read(); }
+            catch (Exception e) { Problems.Add($"couldn't read {what}: {e.Message}"); }
+        }
 
         // Achievements.
         var ach = sheets.Sheet<Achievement>();
@@ -124,57 +145,88 @@ public sealed class ChocoData
 
         // Chocobo Challenge: name, clear link?, manual unlock link, rating.
         var ch = new List<ChallengeRace>();
-        foreach (var row in sheets.Raw("ChocoboRaceChallenge"))
+        Load("the Chocobo Challenge", () =>
         {
-            var name = Text(row, 0);
-            if (name.Length == 0)
-                continue;
-            ch.Add(new ChallengeRace(ch.Count + 1, name, Int(row, 3), (uint)Int(row, 2), (uint)Int(row, 1)));
-        }
+            foreach (var row in sheets.Raw("ChocoboRaceChallenge"))
+            {
+                var name = Text(row, 0);
+                if (name.Length == 0)
+                    continue;
+                ch.Add(new ChallengeRace(ch.Count + 1, name, Int(row, 3), (uint)Int(row, 2), (uint)Int(row, 1)));
+            }
+        });
         Challenge = ch;
 
         // Rating classes: rows with a rating range, in order, up to the top class.
         var cls = new List<RatingClass>();
-        foreach (var row in sheets.Raw("ChocoboRaceRank"))
+        Load("rating classes", () =>
         {
-            int min = Int(row, 0), max = Int(row, 1);
-            if (max == 0 || row.RowId > 14 || (cls.Count > 0 && min <= cls[^1].Max))
-                continue;
-            cls.Add(new RatingClass(min == 1 ? "Maiden" : $"R-{max}", min, max));
-        }
+            foreach (var row in sheets.Raw("ChocoboRaceRank"))
+            {
+                int min = Int(row, 0), max = Int(row, 1);
+                if (max == 0 || row.RowId > 14 || (cls.Count > 0 && min <= cls[^1].Max))
+                    continue;
+                cls.Add(new RatingClass(min == 1 ? "Maiden" : $"R-{max}", min, max));
+            }
+        });
         Classes = cls;
 
-        foreach (var row in sheets.Raw("RacingChocoboGrade"))
-            if (row.RowId is >= 1 and <= 9)
-                CoveringFee[row.RowId] = Int(row, 0);
+        Load("covering fees", () =>
+        {
+            foreach (var row in sheets.Raw("RacingChocoboGrade"))
+                if (row.RowId is >= 1 and <= 9)
+                    CoveringFee[row.RowId] = Int(row, 0);
+        });
 
-        StatNames = sheets.Raw("RacingChocoboParam").Select(r => Text(r, 0)).Where(s => s.Length > 0).ToList();
+        var stats = new List<string>();
+        Load("chocobo stats", () => stats.AddRange(sheets.Raw("RacingChocoboParam").Select(r => Text(r, 0)).Where(s => s.Length > 0)));
+        StatNames = stats;
+
+        Load("chocobo names", () =>
+        {
+            foreach (var row in sheets.Raw("RacingChocoboName"))
+                if (Text(row, 0).Trim() is { Length: > 0 } part)
+                    birdNames[(int)row.RowId] = part;
+        });
 
         // Abilities (type 1-9 active, 10-15 passive in the old set; ChocoboRaceAbilityType says which).
         var activeType = new Dictionary<uint, bool>();
-        foreach (var row in sheets.Raw("ChocoboRaceAbilityType"))
-            activeType[row.RowId] = row.ReadColumn(0) is bool b && b;
         var abil = new List<Ability>();
-        foreach (var row in sheets.Raw("ChocoboRaceAbility"))
+        Load("racing abilities", () =>
         {
-            var name = Text(row, 0);
-            if (name.Length == 0)
-                continue;
-            var type = Int(row, 3);
-            abil.Add(new Ability(row.RowId, name, Text(row, 1).Replace("\n", " ").Replace("  ", " "), type, activeType.GetValueOrDefault((uint)type)));
-        }
+            foreach (var row in sheets.Raw("ChocoboRaceAbilityType"))
+                activeType[row.RowId] = row.ReadColumn(0) is bool b && b;
+            foreach (var row in sheets.Raw("ChocoboRaceAbility"))
+            {
+                var name = Text(row, 0);
+                if (name.Length == 0)
+                    continue;
+                var type = Int(row, 3);
+                abil.Add(new Ability(row.RowId, name, Text(row, 1).Replace("\n", " ").Replace("  ", " "), type, activeType.GetValueOrDefault((uint)type)));
+            }
+        });
         Abilities = abil;
 
         // Registrations, permissions and the proof of covering.
         var regs = new Dictionary<uint, RegItem>();
-        foreach (var row in sheets.Raw("RacingChocoboItem"))
+        Load("registrations", () =>
         {
-            var id = (uint)Int(row, 0);
-            var kind = Int(row, 1);
-            if (id == 0 || kind is < 1 or > 4)
-                continue;
-            regs[id] = new RegItem(id, ItemName(id), (RegKind)kind, Int(row, 2) == 1 ? Sex.Female : Sex.Male, Int(row, 3));
-        }
+            foreach (var row in sheets.Raw("RacingChocoboItem"))
+            {
+                var id = (uint)Int(row, 0);
+                var kind = Int(row, 1);
+                if (id == 0 || kind is < 1 or > 4)
+                    continue;
+                var grade = Int(row, 3);
+                // The proof of covering has no grade; everything else must fit the 1..9 tables.
+                if ((RegKind)kind != RegKind.Proof && grade is < 1 or > 9)
+                {
+                    Problems.Add($"registration item {id} has grade {grade}");
+                    continue;
+                }
+                regs[id] = new RegItem(id, ItemName(id), (RegKind)kind, Int(row, 2) == 1 ? Sex.Female : Sex.Male, grade);
+            }
+        });
         Registrations = regs;
 
         // Prices from the Gold Saucer shops.
@@ -201,6 +253,14 @@ public sealed class ChocoData
         }
         Manuals = manuals;
         Grade3Feeds = feeds;
+
+        var manualFor = new Dictionary<uint, (Manual, int)>();
+        foreach (var a in abil)
+            if (manuals.FirstOrDefault(x => x.Ability == a.Name || x.Ability == a.Name + " I") is { } m)
+                manualFor[a.Id] = (m, m.UnlockLink == 0 ? 0 : ch.FirstOrDefault(c => c.UnlockLink == m.UnlockLink)?.Number ?? 0);
+        ManualFor = manualFor;
+        ManualsFromRace = ch.Where(c => c.UnlockLink != 0)
+            .ToDictionary(c => c.Number, c => string.Join(", ", manuals.Where(m => m.UnlockLink == c.UnlockLink).Select(m => m.Ability)));
 
         if (Challenge.Count != 15) Problems.Add($"expected 15 Chocobo Challenge races, found {Challenge.Count}");
         if (Classes.Count != 13 || Classes[^1].Max != 300) Problems.Add($"rating classes look wrong ({Classes.Count})");
